@@ -1,26 +1,42 @@
 package com.yasaraqat.aljabal
 
+import android.Manifest
 import android.app.Activity
 import android.app.AlertDialog
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.graphics.Paint
 import android.net.Uri
 import android.os.Bundle
+import android.os.Environment
 import android.speech.RecognizerIntent
 import android.view.LayoutInflater
 import android.view.View
 import android.view.ViewGroup
-import android.widget.*
+import android.widget.Button
+import android.widget.CheckBox
+import android.widget.EditText
+import android.widget.ImageButton
+import android.widget.ImageView
+import android.widget.TextView
+import android.widget.Toast
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
+import androidx.core.content.ContextCompat
+import androidx.core.content.FileProvider
 import androidx.recyclerview.widget.LinearLayoutManager
 import androidx.recyclerview.widget.RecyclerView
 import com.google.android.material.floatingactionbutton.FloatingActionButton
 import com.google.gson.Gson
 import com.google.gson.reflect.TypeToken
+import com.google.mlkit.vision.common.InputImage
+import com.google.mlkit.vision.text.TextRecognition
+import com.google.mlkit.vision.text.latin.TextRecognizerOptions
+import java.io.File
 import java.text.SimpleDateFormat
-import java.util.*
+import java.util.Date
+import java.util.Locale
 
 class MainActivity : AppCompatActivity() {
 
@@ -34,6 +50,29 @@ class MainActivity : AppCompatActivity() {
     private val prefsName = "yasaraqat_prefs"
     private val tasksKey = "tasks_json"
     private val gson = Gson()
+
+    private var pendingCameraUri: Uri? = null
+
+    // طلب صلاحية الكاميرا وقت التشغيل
+    private val cameraPermissionLauncher =
+        registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+            if (granted) {
+                launchCameraCapture()
+            } else {
+                Toast.makeText(this, "تم رفض صلاحية الكاميرا", Toast.LENGTH_SHORT).show()
+            }
+        }
+
+    // التقاط صورة كاملة عبر FileProvider
+    private val takePictureLauncher =
+        registerForActivityResult(ActivityResultContracts.TakePicture()) { success ->
+            val uri = pendingCameraUri
+            if (success && uri != null) {
+                extractTextAndSaveImageTask(uri)
+            } else {
+                Toast.makeText(this, "لم يتم التقاط صورة", Toast.LENGTH_SHORT).show()
+            }
+        }
 
     // استقبال نتيجة تحويل الصوت إلى نص
     private val speechLauncher =
@@ -56,7 +95,8 @@ class MainActivity : AppCompatActivity() {
                         uri,
                         Intent.FLAG_GRANT_READ_URI_PERMISSION
                     )
-                } catch (_: Exception) { }
+                } catch (_: Exception) {
+                }
                 showImageNoteDialog(uri.toString())
             }
         }
@@ -106,14 +146,20 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun showAddOptionsDialog() {
-        val options = arrayOf("✍️ كتابة مهمة نصية", "🎤 تسجيل صوتي وتحويله لنص", "🖼️ اختيار صورة للمهمة")
+        val options = arrayOf(
+            "✍️ كتابة مهمة نصية",
+            "🎤 تسجيل صوتي وتحويله لنص",
+            "📷 تصوير بالكاميرا + استخراج نص",
+            "🖼️ اختيار صورة من المعرض"
+        )
         AlertDialog.Builder(this)
             .setTitle("إضافة مهمة جديدة")
             .setItems(options) { _, which ->
                 when (which) {
                     0 -> showTextTaskDialog()
                     1 -> startVoiceToText()
-                    2 -> imagePickerLauncher.launch(arrayOf("image/*"))
+                    2 -> startCameraWithOcr()
+                    3 -> imagePickerLauncher.launch(arrayOf("image/*"))
                 }
             }
             .show()
@@ -153,15 +199,98 @@ class MainActivity : AppCompatActivity() {
 
     private fun startVoiceToText() {
         val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
-            putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+            putExtra(
+                RecognizerIntent.EXTRA_LANGUAGE_MODEL,
+                RecognizerIntent.LANGUAGE_MODEL_FREE_FORM
+            )
             putExtra(RecognizerIntent.EXTRA_LANGUAGE, "ar")
             putExtra(RecognizerIntent.EXTRA_PROMPT, "تحدث الآن لتسجيل المهمة...")
         }
         try {
             speechLauncher.launch(intent)
-        } catch (e: Exception) {
-            Toast.makeText(this, "ميزة تحويل الصوت لنص غير متوفرة على هذا الجهاز", Toast.LENGTH_LONG).show()
+        } catch (_: Exception) {
+            Toast.makeText(
+                this,
+                "ميزة تحويل الصوت لنص غير متوفرة على هذا الجهاز",
+                Toast.LENGTH_LONG
+            ).show()
         }
+    }
+
+    private fun startCameraWithOcr() {
+        val hasPermission = ContextCompat.checkSelfPermission(
+            this,
+            Manifest.permission.CAMERA
+        ) == PackageManager.PERMISSION_GRANTED
+
+        if (hasPermission) {
+            launchCameraCapture()
+        } else {
+            cameraPermissionLauncher.launch(Manifest.permission.CAMERA)
+        }
+    }
+
+    private fun launchCameraCapture() {
+        try {
+            val imageFile = createCameraImageFile()
+            val uri = FileProvider.getUriForFile(
+                this,
+                "${applicationContext.packageName}.fileprovider",
+                imageFile
+            )
+            pendingCameraUri = uri
+            takePictureLauncher.launch(uri)
+        } catch (e: Exception) {
+            Toast.makeText(this, "تعذر فتح الكاميرا: ${e.message}", Toast.LENGTH_LONG).show()
+        }
+    }
+
+    private fun createCameraImageFile(): File {
+        val timeStamp = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date())
+        val storageDir = getExternalFilesDir(Environment.DIRECTORY_PICTURES)
+        if (storageDir != null && !storageDir.exists()) {
+            storageDir.mkdirs()
+        }
+        return File.createTempFile("YASARAQAT_${timeStamp}_", ".jpg", storageDir)
+    }
+
+    private fun extractTextAndSaveImageTask(imageUri: Uri) {
+        val recognizer = TextRecognition.getClient(TextRecognizerOptions.DEFAULT_OPTIONS)
+
+        try {
+            val inputImage = InputImage.fromFilePath(this, imageUri)
+            Toast.makeText(this, "جاري قراءة النص من الصورة...", Toast.LENGTH_SHORT).show()
+
+            recognizer.process(inputImage)
+                .addOnSuccessListener { visionText ->
+                    val extracted = visionText.text.trim()
+                    showImageOcrConfirmDialog(imageUri.toString(), extracted)
+                }
+                .addOnFailureListener {
+                    showImageOcrConfirmDialog(imageUri.toString(), "")
+                }
+        } catch (_: Exception) {
+            showImageOcrConfirmDialog(imageUri.toString(), "")
+        }
+    }
+
+    private fun showImageOcrConfirmDialog(uriString: String, extractedText: String) {
+        val input = EditText(this).apply {
+            setText(extractedText)
+            hint = "النص المستخرج أو عنوان المهمة..."
+            minLines = 2
+            setPadding(40, 30, 40, 30)
+        }
+
+        AlertDialog.Builder(this)
+            .setTitle("مهمة من الكاميرا (OCR)")
+            .setView(input)
+            .setPositiveButton("حفظ") { _, _ ->
+                val finalText = input.text.toString().trim().ifEmpty { "مهمة مصورة" }
+                addTask(finalText, "image", uriString)
+            }
+            .setNegativeButton("إلغاء", null)
+            .show()
     }
 
     private fun addTask(text: String, type: String, imageUri: String?) {
