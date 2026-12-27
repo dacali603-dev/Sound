@@ -51,9 +51,9 @@ class MainActivity : AppCompatActivity() {
     private val tasksKey = "tasks_json"
     private val gson = Gson()
 
+    // متغير وحاويات الكاميرا + استخراج النص (OCR)
     private var pendingCameraUri: Uri? = null
 
-    // طلب صلاحية الكاميرا وقت التشغيل
     private val cameraPermissionLauncher =
         registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
             if (granted) {
@@ -63,7 +63,6 @@ class MainActivity : AppCompatActivity() {
             }
         }
 
-    // التقاط صورة كاملة عبر FileProvider
     private val takePictureLauncher =
         registerForActivityResult(ActivityResultContracts.TakePicture()) { success ->
             val uri = pendingCameraUri
@@ -217,6 +216,7 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    // --- دوال الكاميرا + استخراج النص (OCR) ---
     private fun startCameraWithOcr() {
         val hasPermission = ContextCompat.checkSelfPermission(
             this,
@@ -292,6 +292,7 @@ class MainActivity : AppCompatActivity() {
             .setNegativeButton("إلغاء", null)
             .show()
     }
+    // --- نهاية دوال الكاميرا + OCR ---
 
     private fun addTask(text: String, type: String, imageUri: String?) {
         val dateStr = SimpleDateFormat("yyyy/MM/dd - hh:mm a", Locale("ar")).format(Date())
